@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 from difflib import SequenceMatcher
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import spotipy
 import yt_dlp
@@ -29,12 +29,61 @@ _ytdl_executor = concurrent.futures.ThreadPoolExecutor(
 )
 _CACHE_TTL_SECONDS = 300
 _info_cache: dict[str, tuple[float, dict]] = {}
+_SUPPORTED_EXTERNAL_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "music.youtube.com",
+    "m.youtube.com",
+    "youtu.be",
+    "www.youtu.be",
+    "soundcloud.com",
+    "www.soundcloud.com",
+    "m.soundcloud.com",
+    "on.soundcloud.com",
+    "open.spotify.com",
+}
+_YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "music.youtube.com",
+    "m.youtube.com",
+}
+_SOUNDCLOUD_HOSTS = {
+    "soundcloud.com",
+    "www.soundcloud.com",
+    "m.soundcloud.com",
+}
+
+
+def _is_supported_music_path(hostname: str, path: str, query: str) -> bool:
+    path = path.rstrip("/") or "/"
+    if hostname in _YOUTUBE_HOSTS:
+        return (
+            (path == "/watch" and bool(parse_qs(query).get("v")))
+            or bool(re.fullmatch(r"/(?:shorts|live|embed|v)/[^/]+", path))
+            or (path == "/playlist" and bool(parse_qs(query).get("list")))
+        )
+    if hostname in {"youtu.be", "www.youtu.be"}:
+        return bool(re.fullmatch(r"/[^/]+", path))
+    if hostname in _SOUNDCLOUD_HOSTS:
+        return bool(
+            re.fullmatch(r"/[^/]+/(?:[^/]+|sets/[^/]+|[^/]+/sets/[^/]+)", path)
+        )
+    if hostname == "on.soundcloud.com":
+        return bool(re.fullmatch(r"/[A-Za-z0-9]+", path))
+    if hostname == "open.spotify.com":
+        return bool(re.fullmatch(r"/(?:track|playlist|album)/[A-Za-z0-9]+", path))
+    return False
 
 
 async def is_safe_external_url(url: str) -> bool:
-    """Allow public HTTP(S) URLs while blocking server-side request targets."""
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    """Allow public URLs from supported music services only."""
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not hostname:
         return False
     if parsed.username or parsed.password:
         return False
@@ -43,16 +92,25 @@ async def is_safe_external_url(url: str) -> bool:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
         return False
+    if port != (443 if parsed.scheme == "https" else 80):
+        return False
+
+    hostname = hostname.rstrip(".").lower()
+    if (
+        hostname not in _SUPPORTED_EXTERNAL_HOSTS
+        or not _is_supported_music_path(hostname, parsed.path, parsed.query)
+    ):
+        return False
 
     try:
-        addresses = [ipaddress.ip_address(parsed.hostname)]
+        addresses = [ipaddress.ip_address(hostname)]
     except ValueError:
         loop = asyncio.get_running_loop()
         try:
             results = await loop.run_in_executor(
                 None,
                 lambda: socket.getaddrinfo(
-                    parsed.hostname, port, type=socket.SOCK_STREAM
+                    hostname, port, type=socket.SOCK_STREAM
                 ),
             )
         except (OSError, UnicodeError):

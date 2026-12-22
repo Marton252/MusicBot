@@ -41,7 +41,7 @@ class ExtractorTests(unittest.IsolatedAsyncioTestCase):
     async def test_extract_info_caches_direct_urls(self):
         result = {
             "url": "https://stream.example/audio",
-            "webpage_url": "https://example.test/watch",
+            "webpage_url": "https://youtube.com/watch?v=x",
             "title": "Direct Song",
             "duration": 123,
         }
@@ -50,8 +50,8 @@ class ExtractorTests(unittest.IsolatedAsyncioTestCase):
             patch.object(extractor, "is_safe_external_url", new=AsyncMock(return_value=True)),
             patch.object(YTDLSource, "_extract_url", new=AsyncMock(return_value=result)) as extract_url,
         ):
-            first = await YTDLSource.extract_info("https://example.test/watch")
-            second = await YTDLSource.extract_info("https://example.test/watch")
+            first = await YTDLSource.extract_info("https://youtube.com/watch?v=x")
+            second = await YTDLSource.extract_info("https://youtube.com/watch?v=x")
 
         self.assertEqual(first["title"], "Direct Song")
         self.assertEqual(second["title"], "Direct Song")
@@ -63,8 +63,28 @@ class ExtractorTests(unittest.IsolatedAsyncioTestCase):
             "getaddrinfo",
             return_value=[(None, None, None, None, ("127.0.0.1", 80))],
         ):
-            self.assertFalse(await extractor.is_safe_external_url("http://localhost/audio"))
+            self.assertFalse(await extractor.is_safe_external_url("http://youtube.com/watch?v=x"))
         self.assertFalse(await extractor.is_safe_external_url("http://example.com:invalid/audio"))
+
+    async def test_external_url_policy_rejects_untrusted_hosts_and_ports(self):
+        self.assertFalse(await extractor.is_safe_external_url("https://attacker.example/redirect"))
+        self.assertFalse(
+            await extractor.is_safe_external_url("https://youtube.com.evil.example/watch?v=x")
+        )
+        self.assertFalse(await extractor.is_safe_external_url("https://youtube.com:8443/watch?v=x"))
+        self.assertFalse(
+            await extractor.is_safe_external_url(
+                "https://youtube.com/redirect?q=http://127.0.0.1"
+            )
+        )
+        self.assertFalse(await extractor.is_safe_external_url("https://[::1/watch?v=x"))
+
+    async def test_external_url_policy_allows_public_supported_hosts(self):
+        with patch(
+            "services.extractor.socket.getaddrinfo",
+            return_value=[(None, None, None, None, ("93.184.216.34", 443))],
+        ):
+            self.assertTrue(await extractor.is_safe_external_url("https://youtube.com/watch?v=x"))
 
     async def test_extract_info_rejects_private_url_before_loader(self):
         with patch.object(YTDLSource, "_extract_url", new=AsyncMock()) as extract_url:

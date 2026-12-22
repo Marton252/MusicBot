@@ -28,7 +28,7 @@ lavalink:
       twitch: false
       vimeo: true
       nico: false
-      http: true
+      http: false
       local: false
 
     filters:
