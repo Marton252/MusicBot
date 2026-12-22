@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import discord
 
-from services.extractor import YTDLSource
+from services.extractor import YTDLSource, is_safe_external_url
 from services.music.backends import create_backend
 from services.music import lavalink
 from services.music.playback import AudioFilter, PlaybackState, coerce_filter, ffmpeg_filter_options
@@ -97,7 +97,7 @@ class MusicPlayer:
                 self.state = PlaybackState.RECOVERING
                 webpage = self.current.get('webpage_url', '')
                 is_yt = any(d in webpage for d in ('youtube.com', 'youtu.be'))
-                if webpage and not is_yt:
+                if webpage and not is_yt and await is_safe_external_url(webpage):
                     try:
                         fresh = await YTDLSource._extract_url(webpage)
                         if fresh and fresh.get('url'):
@@ -153,7 +153,8 @@ class MusicPlayer:
                 await self.next.wait()
 
                 # If repeat is on, re-enqueue the current track at the front
-                if self.repeat and self.current and not self._closed:
+                # (skip if a filter restart already re-queued the track).
+                if self.repeat and self.current and not self._closed and not self._is_filter_restart:
                     self.queue.appendleft(self.current)
                     self._queue_ready.set()
 

@@ -28,11 +28,13 @@ export default function Dashboard({
   user,
   language,
   onLanguageChange,
+  onUserChange,
   onLogout,
 }: {
   user: DashUser;
   language: Language;
   onLanguageChange: (language: Language) => void;
+  onUserChange: (user: DashUser) => void;
   onLogout: () => void;
 }) {
   const t = useMemo(() => copy[language], [language]);
@@ -46,8 +48,16 @@ export default function Dashboard({
   const [timeRange, setTimeRange] = useState(() => Number(localStorage.getItem('dash_timeRange')) || 60);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
   const reconnectDelay = useRef(WS_RECONNECT_BASE);
+  const onLogoutRef = useRef(onLogout);
+  const onUserChangeRef = useRef(onUserChange);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
+
+  useEffect(() => {
+    onLogoutRef.current = onLogout;
+    onUserChangeRef.current = onUserChange;
+  }, [onLogout, onUserChange]);
 
   useEffect(() => {
     localStorage.setItem('dash_timeRange', String(timeRange));
@@ -68,6 +78,10 @@ export default function Dashboard({
 
     const connect = () => {
       if (cancelled) return;
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       if (wsRef.current) {
         wsRef.current.onclose = null;
         wsRef.current.close();
@@ -86,6 +100,15 @@ export default function Dashboard({
         try {
           const data = JSON.parse(event.data);
           if (data.type !== 'update') return;
+
+          if (data.user) {
+            onUserChangeRef.current({
+              username: data.user.username,
+              is_admin: Boolean(data.user.is_admin),
+              can_restart: Boolean(data.user.can_restart),
+              can_view_logs: Boolean(data.user.can_view_logs),
+            });
+          }
 
           if (data.stats_history) {
             if (Array.isArray(data.stats_history.points)) {
@@ -124,12 +147,15 @@ export default function Dashboard({
         }
       };
 
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         setWsStatus('disconnected');
-        if (!cancelled) {
-          window.setTimeout(connect, reconnectDelay.current);
-          reconnectDelay.current = Math.min(reconnectDelay.current * 2, WS_RECONNECT_MAX);
+        if (cancelled) return;
+        if (event.code === 1008) {
+          onLogoutRef.current();
+          return;
         }
+        reconnectTimerRef.current = window.setTimeout(connect, reconnectDelay.current);
+        reconnectDelay.current = Math.min(reconnectDelay.current * 2, WS_RECONNECT_MAX);
       };
     };
 
@@ -137,6 +163,10 @@ export default function Dashboard({
 
     return () => {
       cancelled = true;
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
       if (wsRef.current) {
         wsRef.current.onclose = null;
         wsRef.current.close();
@@ -146,8 +176,13 @@ export default function Dashboard({
 
   const confirmLogout = async () => {
     setLogoutOpen(false);
-    await fetch('/api/logout', { method: 'POST', headers: { 'X-CSRF-Protection': '1' } });
-    onLogout();
+    try {
+      await fetch('/api/logout', { method: 'POST', headers: { 'X-CSRF-Protection': '1' } });
+    } catch {
+      // Proceed with local logout even if the server is temporarily unreachable.
+    } finally {
+      onLogout();
+    }
   };
 
   const confirmRestart = async () => {
@@ -201,7 +236,7 @@ export default function Dashboard({
           />
         </motion.section>
 
-        {user.can_view_logs && <LogPanel logs={logs} t={t} />}
+        {user.can_view_logs && <LogPanel logs={logs} onClear={() => setLogs([])} t={t} />}
         {user.is_admin && <UserManagementPanel t={t} />}
       </main>
 

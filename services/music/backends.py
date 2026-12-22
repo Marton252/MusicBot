@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Protocol
 
@@ -157,17 +158,9 @@ class LavalinkBackend:
     async def disconnect(self, player: MusicPlayer) -> None:
         vc = player.guild.voice_client
         if vc:
-            with _suppress_all():
+            with contextlib.suppress(Exception):
                 await vc.stop()
             await vc.disconnect()
-
-
-class _suppress_all:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, exc_type, exc, tb) -> bool:
-        return True
 
 
 def create_backend() -> AudioBackend:

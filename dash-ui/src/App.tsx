@@ -69,8 +69,8 @@ function App() {
         setUser(data.user);
         setIsAuthenticated(true);
       } else {
-        const data = await res.json();
-        setError(data.error || t.invalidCredentials);
+        const data = await res.json().catch(() => null);
+        setError(data?.error || t.invalidCredentials);
       }
     } catch {
       setError(t.connectionFailed);
@@ -98,7 +98,15 @@ function App() {
   }
 
   if (isAuthenticated && user) {
-    return <Dashboard language={language} onLanguageChange={setLanguage} user={user} onLogout={handleLogout} />;
+    return (
+      <Dashboard
+        language={language}
+        onLanguageChange={setLanguage}
+        user={user}
+        onUserChange={setUser}
+        onLogout={handleLogout}
+      />
+    );
   }
 
   return (

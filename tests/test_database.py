@@ -66,8 +66,12 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
         fetched = await self.db.get_dashboard_user("moderator")
         self.assertEqual(fetched["session_version"], 1)
 
+        await self.db.update_dashboard_user(user["id"], username="moderator2")
+        fetched = await self.db.get_dashboard_user("moderator2")
+        self.assertEqual(fetched["session_version"], 2)
+
         self.assertTrue(await self.db.delete_dashboard_user(user["id"]))
-        self.assertIsNone(await self.db.get_dashboard_user("moderator"))
+        self.assertIsNone(await self.db.get_dashboard_user("moderator2"))
 
     async def test_admin_user_cannot_be_deleted_by_regular_delete_path(self):
         await self.db.upsert_admin_user("admin", "hash")

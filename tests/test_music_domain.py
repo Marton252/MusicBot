@@ -1,7 +1,9 @@
+from types import SimpleNamespace
 import unittest
 
 from services.music.playback import AudioFilter, PlaybackState, coerce_filter, ffmpeg_filter_options
 from services.music.queue import MusicQueue, QueueItem
+from services.music.session import sessions
 from services.music.ui import component_id
 
 
@@ -46,6 +48,16 @@ class MusicDomainTests(unittest.TestCase):
 
     def test_component_id_is_stable_and_namespaced(self):
         self.assertEqual(component_id(123, "skip"), "music:123:skip")
+
+    def test_guild_music_session_initializes_slotted_facades(self):
+        player = SimpleNamespace(guild=SimpleNamespace(id=456), queue=MusicQueue(max_size=5))
+
+        session = sessions.for_player(player)
+
+        self.assertEqual(session.guild_id, 456)
+        self.assertIs(session.queue.player, player)
+        self.assertIs(session.playback.player, player)
+        self.assertIs(session.ui.player, player)
 
 
 if __name__ == "__main__":

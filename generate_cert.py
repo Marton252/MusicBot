@@ -1,6 +1,7 @@
 """Generate a self-signed TLS certificate for the web dashboard."""
 
 import datetime
+import ipaddress
 import os
 import stat
 import sys
@@ -41,24 +42,33 @@ def generate_certificate(cert_dir: str = "certs") -> None:
         .add_extension(
             x509.SubjectAlternativeName([
                 x509.DNSName("localhost"),
-                x509.DNSName("127.0.0.1"),
+                x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+                x509.IPAddress(ipaddress.IPv6Address("::1")),
             ]),
             critical=False,
         )
         .sign(private_key, hashes.SHA256())
     )
 
-    # Write key — Finding #08: unencrypted but with restrictive permissions
-    with open(key_path, "wb") as f:
-        f.write(private_key.private_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.TraditionalOpenSSL,
-            encryption_algorithm=serialization.NoEncryption(),
-        ))
+    key_bytes = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.TraditionalOpenSSL,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
 
-    # Set restrictive file permissions (owner-only read/write)
+    # Write key atomically with owner-only permissions (0o600) on POSIX
     if sys.platform != "win32":
-        os.chmod(key_path, stat.S_IRUSR | stat.S_IWUSR)  # 0o600
+        fd = os.open(
+            key_path,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            stat.S_IRUSR | stat.S_IWUSR,
+        )
+        with os.fdopen(fd, "wb") as f:
+            f.write(key_bytes)
+        os.chmod(key_path, stat.S_IRUSR | stat.S_IWUSR)
+    else:
+        with open(key_path, "wb") as f:
+            f.write(key_bytes)
 
     with open(cert_path, "wb") as f:
         f.write(cert.public_bytes(serialization.Encoding.PEM))

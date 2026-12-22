@@ -18,7 +18,6 @@ from services.music import lavalink
 from services.music.playback import AudioFilter, PlaybackState
 from services.music.policies import can_control as policy_can_control
 from services.music.policies import is_same_voice as policy_is_same_voice
-from services.music.queue import QueueItem
 from services.music.session import sessions
 from services.music.ui import component_id
 from services.player import MusicPlayer, manager
@@ -62,7 +61,7 @@ def _format_duration(seconds: int | float) -> str:
 
 def _clean_song_title(track: dict) -> str:
     """Sanitize the track title and intelligently append uploader for Genius lookups."""
-    title = track.get('title', '')
+    title = track.get('title') or ''
     
     # Strip (Official Video), [Audio], [Official Lyric Video], etc.
     title = _RE_BRACKETS.sub('', title)
@@ -75,7 +74,7 @@ def _clean_song_title(track: dict) -> str:
     if '-' in title:
         return title
         
-    uploader = track.get('uploader', '')
+    uploader = track.get('uploader') or ''
     if uploader:
         # Avoid prepending useless network uploaders
         if not uploader.lower().endswith('vevo'):
@@ -169,17 +168,22 @@ async def _build_np_embed(player: MusicPlayer, guild_id: int) -> discord.Embed:
     vals = await asyncio.gather(*(language.get_string(guild_id, k) for k in keys))
     s = dict(zip(keys, vals))
 
+    track_title = track.get("title") or "Unknown Title"
+    webpage_url = track.get("webpage_url") or ""
+    safe_title = track_title.replace("[", "\\[").replace("]", "\\]")
+    description = f"[{safe_title}]({webpage_url})" if webpage_url else track_title
+
     embed = discord.Embed(
         title=s["emb_np_title"],
-        description=f"[{track['title']}]({track['webpage_url']})",
+        description=description,
         color=player.bot.embed_color if hasattr(player.bot, 'embed_color') else 0x8000FF,
         timestamp=datetime.datetime.now(datetime.UTC),
     )
 
     platform = _detect_platform(track)
 
-    embed.add_field(name=s["emb_np_artist"], value=track.get("uploader", "Unknown"), inline=True)
-    embed.add_field(name=s["emb_np_duration"], value=_format_duration(track.get("duration", 0)), inline=True)
+    embed.add_field(name=s["emb_np_artist"], value=track.get("uploader") or "Unknown", inline=True)
+    embed.add_field(name=s["emb_np_duration"], value=_format_duration(track.get("duration") or 0), inline=True)
     embed.add_field(name=s["emb_np_platform"], value=platform, inline=True)
 
     status_text = s["emb_np_status_paused"] if player.paused else s["emb_np_status_playing"]
@@ -246,9 +250,8 @@ class VolumeSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
         vol = int(self.values[0])
         player.set_volume(vol / 100)
@@ -281,9 +284,8 @@ class FilterSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
         filter_name = self.values[0]
         display = filter_name.capitalize() if filter_name != "none" else "None"
@@ -423,16 +425,13 @@ class MusicControlView(discord.ui.View):
 
     async def on_pause(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
         if player.paused:
             player.resume()
-            msg = await language.get_string(interaction.guild_id, "msg_resumed")
         else:
             player.pause()
-            msg = await language.get_string(interaction.guild_id, "msg_paused")
 
         # Update the embed and view to reflect new state
         embed = await _build_np_embed(player, interaction.guild_id)
@@ -441,9 +440,8 @@ class MusicControlView(discord.ui.View):
 
     async def on_skip(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
         player.skip()
         msg = await language.get_string(interaction.guild_id, "msg_skipped")
@@ -451,14 +449,11 @@ class MusicControlView(discord.ui.View):
 
     async def on_stop(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
         player.stop()
-        if interaction.guild.voice_client:
-            await interaction.guild.voice_client.disconnect()
-
+        await manager.cleanup(interaction.guild)
 
         # Disable all buttons except report
         for item in self.children:
@@ -479,9 +474,8 @@ class MusicControlView(discord.ui.View):
 
     async def on_shuffle(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
         player.shuffle()
         msg = await language.get_string(interaction.guild_id, "msg_shuffled")
@@ -489,21 +483,17 @@ class MusicControlView(discord.ui.View):
 
     async def on_volume(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
         await interaction.response.send_message(view=VolumeView(), ephemeral=True, delete_after=30)
 
     async def on_repeat(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
-        is_on = player.toggle_repeat()
-        key = "msg_repeat_on" if is_on else "msg_repeat_off"
-        msg = await language.get_string(interaction.guild_id, key)
+        player.toggle_repeat()
 
         # Update the embed and view to reflect new state
         embed = await _build_np_embed(player, interaction.guild_id)
@@ -512,9 +502,8 @@ class MusicControlView(discord.ui.View):
 
     async def on_filter(self, interaction: discord.Interaction) -> None:
         player = manager.get_existing_player(interaction.guild_id)
-        if not player or not _can_control(interaction, player):
-            msg = await language.get_string(interaction.guild_id, "msg_no_permission")
-            return await interaction.response.send_message(msg, ephemeral=True)
+        if not await _require_player_control(interaction, player, require_current=False):
+            return
 
         await interaction.response.send_message(view=FilterView(), ephemeral=True, delete_after=30)
 
@@ -528,9 +517,10 @@ class MusicControlView(discord.ui.View):
             msg = await language.get_string(interaction.guild_id, "msg_lyrics_no_service")
             return await interaction.response.send_message(msg, ephemeral=True)
 
+        track_title = player.current.get("title") or "Unknown Title"
+        search_query = _clean_song_title(player.current)
         await interaction.response.defer(ephemeral=True)
 
-        search_query = _clean_song_title(player.current)
         lyrics_text = await lyrics_service.fetch_lyrics(search_query)
 
         if not lyrics_text:
@@ -542,7 +532,7 @@ class MusicControlView(discord.ui.View):
         color = player.bot.embed_color if hasattr(player.bot, 'embed_color') else 0x8000FF
 
         for i, chunk in enumerate(chunks):
-            title = f"📜 {player.current['title']}" if i == 0 else None
+            title = f"📜 {track_title}"[:256] if i == 0 else None
             embed = discord.Embed(title=title, description=chunk, color=color)
             if i == len(chunks) - 1:
                 embed.set_footer(text="Powered by Genius")
@@ -686,11 +676,13 @@ class Music(commands.Cog):
             return
 
         await interaction.response.defer(ephemeral=True)
+        connected_here = False
         if not interaction.guild.voice_client:
             try:
                 await manager.connect_to_voice(interaction.user.voice.channel)
             except RuntimeError as exc:
                 return await interaction.followup.send(str(exc), ephemeral=True)
+            connected_here = True
         elif interaction.guild.voice_client.channel != interaction.user.voice.channel:
             msg = await language.get_string(interaction.guild_id, "msg_error_same_voice_required")
             await interaction.followup.send(msg, ephemeral=True)
@@ -701,18 +693,14 @@ class Music(commands.Cog):
         for row in rows:
             info = await _resolve_track(row["webpage_url"], requester_id=interaction.user.id)
             if not info:
-                info = QueueItem(
-                    title=row["title"],
-                    webpage_url=row["webpage_url"],
-                    stream_url=None,
-                    requester_id=interaction.user.id,
-                    duration=row["duration"],
-                    source=row["source"],
-                ).to_track()
+                continue
             if await session.queue.add(info, requester=interaction.user.id):
                 added += 1
             else:
                 break
+
+        if added == 0 and connected_here:
+            await manager.cleanup(interaction.guild)
 
         msg = await language.get_string(interaction.guild_id, "msg_queue_loaded", name=name[:64], count=added)
         await interaction.followup.send(msg, ephemeral=True)
@@ -1035,7 +1023,7 @@ class Music(commands.Cog):
         chunks = _split_text(lyrics_text, 4096)
 
         for i, chunk in enumerate(chunks):
-            title = f"📜 {query}" if i == 0 else None
+            title = f"📜 {query}"[:256] if i == 0 else None
             embed = discord.Embed(title=title, description=chunk, color=self.bot.embed_color)
             if i == len(chunks) - 1:
                 embed.set_footer(text="Powered by Genius")

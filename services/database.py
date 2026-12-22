@@ -208,12 +208,16 @@ class Database:
         updates: list[str] = []
         values: list = []
 
+        invalidate_session = False
         if username is not None:
             updates.append('username = ?')
             values.append(username)
+            invalidate_session = True
         if password_hash is not None:
             updates.append('password_hash = ?')
             values.append(password_hash)
+            invalidate_session = True
+        if invalidate_session:
             updates.append('session_version = session_version + 1')
         if password_encrypted is not None:
             updates.append('password_encrypted = ?')

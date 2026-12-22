@@ -369,8 +369,8 @@ export function UserManagementPanel({ t }: { t: Copy }) {
                 setShowAddModal(false);
                 return null;
               }
-              const err = await res.json();
-              return err.error || 'Failed to create user.';
+              const err = await res.json().catch(() => null);
+              return err?.error || 'Failed to create user.';
             }}
           />
         )}
@@ -404,8 +404,8 @@ export function UserManagementPanel({ t }: { t: Copy }) {
                 setEditUser(null);
                 return null;
               }
-              const err = await res.json();
-              return err.error || 'Failed to update user.';
+              const err = await res.json().catch(() => null);
+              return err?.error || 'Failed to update user.';
             }}
           />
         )}

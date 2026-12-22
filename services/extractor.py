@@ -28,6 +28,7 @@ _ytdl_executor = concurrent.futures.ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="ytdl"
 )
 _CACHE_TTL_SECONDS = 300
+_CACHE_MAX_SIZE = 512
 _info_cache: dict[str, tuple[float, dict]] = {}
 _SUPPORTED_EXTERNAL_HOSTS = {
     "youtube.com",
@@ -55,8 +56,23 @@ _SOUNDCLOUD_HOSTS = {
 }
 
 
+def _is_public_unicast_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True only for globally routable unicast addresses."""
+    return (
+        address.is_global
+        and not address.is_private
+        and not address.is_loopback
+        and not address.is_link_local
+        and not address.is_multicast
+        and not address.is_reserved
+        and not address.is_unspecified
+    )
+
+
 def _is_supported_music_path(hostname: str, path: str, query: str) -> bool:
     path = path.rstrip("/") or "/"
+    if ".." in path.split("/"):
+        return False
     if hostname in _YOUTUBE_HOSTS:
         return (
             (path == "/watch" and bool(parse_qs(query).get("v")))
@@ -70,14 +86,25 @@ def _is_supported_music_path(hostname: str, path: str, query: str) -> bool:
             re.fullmatch(r"/[^/]+/(?:[^/]+|sets/[^/]+|[^/]+/sets/[^/]+)", path)
         )
     if hostname == "on.soundcloud.com":
-        return bool(re.fullmatch(r"/[A-Za-z0-9]+", path))
+        return bool(re.fullmatch(r"/[A-Za-z0-9_-]+", path))
     if hostname == "open.spotify.com":
-        return bool(re.fullmatch(r"/(?:track|playlist|album)/[A-Za-z0-9]+", path))
+        return bool(
+            re.fullmatch(
+                r"/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?(?:track|playlist|album)/[A-Za-z0-9]+",
+                path,
+                flags=re.IGNORECASE,
+            )
+        )
     return False
 
 
 async def is_safe_external_url(url: str) -> bool:
     """Allow public URLs from supported music services only."""
+    if not isinstance(url, str):
+        return False
+    url = url.strip()
+    if not url or any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in url):
+        return False
     try:
         parsed = urlparse(url)
         hostname = parsed.hostname
@@ -120,7 +147,7 @@ async def is_safe_external_url(url: str) -> bool:
         except (IndexError, ValueError):
             return False
 
-    return bool(addresses) and all(address.is_global for address in addresses)
+    return bool(addresses) and all(_is_public_unicast_ip(address) for address in addresses)
 
 sp: spotipy.Spotify | None = None
 if SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET:
@@ -226,8 +253,10 @@ async def _spotify_playlist_tracks(playlist_id: str) -> list[dict]:
         results = await loop.run_in_executor(
             _ytdl_executor, lambda: sp.playlist_tracks(playlist_id)
         )
-        while results:
+        while results and len(tracks) < MAX_PLAYLIST_SIZE:
             for item in results.get('items', []):
+                if len(tracks) >= MAX_PLAYLIST_SIZE:
+                    break
                 t = item.get('track')
                 if not t:
                     continue
@@ -239,8 +268,8 @@ async def _spotify_playlist_tracks(playlist_id: str) -> list[dict]:
                     'query': f"{t['name']} {artists}",
                     'thumbnail': images[0]['url'] if images else None,
                 })
-            # Spotify paginates — fetch next page if available
-            if results.get('next'):
+            # Spotify paginates — fetch next page if available and more tracks are needed
+            if results.get('next') and len(tracks) < MAX_PLAYLIST_SIZE:
                 results = await loop.run_in_executor(
                     _ytdl_executor, lambda r=results: sp.next(r)
                 )
@@ -269,8 +298,10 @@ async def _spotify_album_tracks(album_id: str) -> list[dict]:
         results = await loop.run_in_executor(
             _ytdl_executor, lambda: sp.album_tracks(album_id)
         )
-        while results:
+        while results and len(tracks) < MAX_PLAYLIST_SIZE:
             for t in results.get('items', []):
+                if len(tracks) >= MAX_PLAYLIST_SIZE:
+                    break
                 artists = ", ".join(a['name'] for a in t.get('artists', []))
                 tracks.append({
                     'name': t['name'],
@@ -278,7 +309,7 @@ async def _spotify_album_tracks(album_id: str) -> list[dict]:
                     'query': f"{t['name']} {artists}",
                     'thumbnail': album_thumb,
                 })
-            if results.get('next'):
+            if results.get('next') and len(tracks) < MAX_PLAYLIST_SIZE:
                 results = await loop.run_in_executor(
                     _ytdl_executor, lambda r=results: sp.next(r)
                 )
@@ -319,23 +350,34 @@ async def _spotify_search(query: str) -> dict | None:
 # URL pattern helpers
 # ────────────────────────────────────────────────────────────────────────────────
 
-_RE_SPOTIFY_TRACK = re.compile(r"spotify\.com/track/([a-zA-Z0-9]+)")
-_RE_SPOTIFY_PLAYLIST = re.compile(r"spotify\.com/playlist/([a-zA-Z0-9]+)")
-_RE_SPOTIFY_ALBUM = re.compile(r"spotify\.com/album/([a-zA-Z0-9]+)")
+_RE_SPOTIFY_TRACK = re.compile(
+    r"^https?://open\.spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?track/([a-zA-Z0-9]+)(?:[/?#].*)?$",
+    flags=re.IGNORECASE,
+)
+_RE_SPOTIFY_PLAYLIST = re.compile(
+    r"^https?://open\.spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?playlist/([a-zA-Z0-9]+)(?:[/?#].*)?$",
+    flags=re.IGNORECASE,
+)
+_RE_SPOTIFY_ALBUM = re.compile(
+    r"^https?://open\.spotify\.com/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?album/([a-zA-Z0-9]+)(?:[/?#].*)?$",
+    flags=re.IGNORECASE,
+)
 
 
 def is_playlist_url(query: str) -> bool:
     """Check if the query is a Spotify playlist or album URL."""
-    return bool(_RE_SPOTIFY_PLAYLIST.search(query) or _RE_SPOTIFY_ALBUM.search(query))
+    stripped = query.strip()
+    return bool(_RE_SPOTIFY_PLAYLIST.match(stripped) or _RE_SPOTIFY_ALBUM.match(stripped))
 
 
 def _detect_url_platform(url: str) -> str:
     """Detect platform from a URL string."""
-    if "youtube" in url or "youtu.be" in url:
+    lower = url.lower()
+    if "youtube" in lower or "youtu.be" in lower:
         return "YouTube"
-    if "soundcloud" in url:
+    if "soundcloud" in lower:
         return "SoundCloud"
-    if "spotify" in url:
+    if "spotify" in lower:
         return "Spotify"
     return "Unknown"
 
@@ -347,6 +389,15 @@ def _detect_platform(track: dict) -> str:
         return track['platform']
     url = track.get('webpage_url', '') or track.get('url', '')
     return _detect_url_platform(url)
+
+
+def _prune_info_cache(now: float) -> None:
+    expired = [k for k, (exp, _) in _info_cache.items() if exp <= now]
+    for key in expired:
+        _info_cache.pop(key, None)
+    while len(_info_cache) >= _CACHE_MAX_SIZE:
+        oldest_key = next(iter(_info_cache))
+        _info_cache.pop(oldest_key, None)
 
 
 def _cache_get(key: str) -> dict | None:
@@ -362,7 +413,10 @@ def _cache_get(key: str) -> dict | None:
 
 def _cache_set(key: str, value: dict | None) -> None:
     if value:
-        _info_cache[key] = (time.monotonic() + _CACHE_TTL_SECONDS, value.copy())
+        now = time.monotonic()
+        if len(_info_cache) >= _CACHE_MAX_SIZE:
+            _prune_info_cache(now)
+        _info_cache[key] = (now + _CACHE_TTL_SECONDS, value.copy())
 
 
 def shutdown_ytdl_executor() -> None:
@@ -403,20 +457,20 @@ class YTDLSource:
         if not data:
             return None
         if 'entries' in data:
-            entries = data['entries']
-            if not entries:
+            entries = data['entries'] or []
+            data = next((entry for entry in entries if entry), None)
+            if not data:
                 return None
-            data = entries[0]
         if not data.get('url'):
             return None
 
         return {
             'url': data['url'],
             'webpage_url': data.get('webpage_url', search_query),
-            'title': data.get('title', 'Unknown Title'),
+            'title': data.get('title') or 'Unknown Title',
             'thumbnail': data.get('thumbnail'),
-            'duration': data.get('duration', 0),
-            'uploader': data.get('uploader', 'Unknown Artist'),
+            'duration': data.get('duration') or 0,
+            'uploader': data.get('uploader') or 'Unknown Artist',
             'platform': platform,
         }
 
@@ -489,18 +543,20 @@ class YTDLSource:
         if not data:
             return None
         if 'entries' in data:
-            entries = data['entries']
-            if not entries:
+            entries = data['entries'] or []
+            data = next((entry for entry in entries if entry), None)
+            if not data:
                 return None
-            data = entries[0]
+        if not data.get('url'):
+            return None
 
         return {
             'url': data['url'],
             'webpage_url': data.get('webpage_url', url),
-            'title': data.get('title', 'Unknown Title'),
+            'title': data.get('title') or 'Unknown Title',
             'thumbnail': data.get('thumbnail'),
-            'duration': data.get('duration', 0),
-            'uploader': data.get('uploader', 'Unknown Artist'),
+            'duration': data.get('duration') or 0,
+            'uploader': data.get('uploader') or 'Unknown Artist',
             'platform': platform,
         }
 
@@ -516,13 +572,14 @@ class YTDLSource:
         - Plain text → multi-platform parallel search (YT + SC)
         """
 
-        cache_key = query.strip().lower()
+        query = query.strip()
+        cache_key = query.lower()
         cached = _cache_get(cache_key)
         if cached:
             return cached
 
         # ── Spotify track link ────────────────────────────────────────
-        m = _RE_SPOTIFY_TRACK.search(query)
+        m = _RE_SPOTIFY_TRACK.match(query)
         if m:
             meta = await _spotify_track(m.group(1))
             if meta:
@@ -540,7 +597,7 @@ class YTDLSource:
             return result
 
         # ── Direct URL (YouTube, SoundCloud, etc.) ────────────────────
-        if query.startswith(('http://', 'https://')):
+        if cache_key.startswith(('http://', 'https://')):
             if not await is_safe_external_url(query):
                 logger.warning("Rejected unsafe external URL request.")
                 return None
@@ -563,12 +620,13 @@ class YTDLSource:
         and ``thumbnail`` keys — each must still be resolved to a playable
         stream via :meth:`extract_info` or :meth:`_search_single`.
         """
-        m = _RE_SPOTIFY_PLAYLIST.search(query)
+        stripped = query.strip()
+        m = _RE_SPOTIFY_PLAYLIST.match(stripped)
         if m:
             tracks = await _spotify_playlist_tracks(m.group(1))
             return tracks[:MAX_PLAYLIST_SIZE] if tracks else None
 
-        m = _RE_SPOTIFY_ALBUM.search(query)
+        m = _RE_SPOTIFY_ALBUM.match(stripped)
         if m:
             tracks = await _spotify_album_tracks(m.group(1))
             return tracks[:MAX_PLAYLIST_SIZE] if tracks else None

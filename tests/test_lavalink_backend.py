@@ -124,8 +124,12 @@ class LavalinkAdapterAsyncTests(unittest.IsolatedAsyncioTestCase):
             patch.object(lavalink, "is_safe_external_url", new=AsyncMock(return_value=False)),
         ):
             result = await lavalink.resolve_track("http://127.0.0.1/audio")
+            upper_result = await lavalink.resolve_track("  HTTP://127.0.0.1/audio ")
+            malformed_result = await lavalink.resolve_track("https://[::1/watch?v=x")
 
         self.assertIsNone(result)
+        self.assertIsNone(upper_result)
+        self.assertIsNone(malformed_result)
         fake_wavelink.Pool.fetch_tracks.assert_not_awaited()
 
     async def test_node_disconnect_marks_players_recovering_and_preserves_current(self):

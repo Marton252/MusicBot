@@ -246,6 +246,97 @@ class DashboardSecurityTests(unittest.IsolatedAsyncioTestCase):
             async with client.websocket("/ws", headers={"Cookie": f"DASH_SESSION={token}"}) as ws:
                 await ws.receive_json()
 
+    async def test_websocket_rejects_mismatched_origin(self):
+        bot = _FakeBot()
+        server = DashboardServer(bot, 25825, "admin", "password")
+        token = server.signer.create_token("admin", True, True, True)
+
+        client = server.app.test_client()
+        with self.assertRaises(WebsocketDisconnectError):
+            async with client.websocket(
+                "/ws",
+                headers={
+                    "Cookie": f"DASH_SESSION={token}",
+                    "Origin": "https://evil.example",
+                },
+            ) as ws:
+                await ws.receive_json()
+
+    async def test_login_and_user_create_reject_overlong_and_malformed_payloads(self):
+        bot = _FakeBot()
+        server = DashboardServer(bot, 25825, "admin", "password")
+        token = server.signer.create_token("admin", True, True, True)
+        client = server.app.test_client()
+
+        non_dict_resp = await client.post("/api/login", json=["not", "a", "dict"])
+        self.assertEqual(non_dict_resp.status_code, 400)
+
+        non_str_resp = await client.post("/api/login", json={"username": 123, "password": ["x"]})
+        self.assertEqual(non_str_resp.status_code, 400)
+
+        long_pw_login = await client.post(
+            "/api/login",
+            json={"username": "admin", "password": "a" * 80},
+        )
+        self.assertEqual(long_pw_login.status_code, 401)
+
+        long_pw_create = await client.post(
+            "/api/users",
+            headers={"Cookie": f"DASH_SESSION={token}", "X-CSRF-Protection": "1"},
+            json={"username": "operator", "password": "a" * 80},
+        )
+        self.assertEqual(long_pw_create.status_code, 400)
+
+    async def test_csp_ignores_malicious_host_header(self):
+        server = DashboardServer(_FakeBot(), 25825, "admin", "password")
+        client = server.app.test_client()
+
+        resp = await client.get(
+            "/healthz",
+            headers={"Host": "evil.example; script-src 'unsafe-inline'"},
+        )
+
+        csp = resp.headers.get("Content-Security-Policy", "")
+        self.assertNotIn("evil.example", csp)
+        self.assertIn("connect-src 'self' https://cloudflareinsights.com;", csp)
+
+    async def test_trusted_proxy_uses_rightmost_untrusted_forwarded_for(self):
+        import ipaddress
+        from quart import request as quart_request
+
+        server = DashboardServer(_FakeBot(), 25825, "admin", "password")
+        server.trusted_proxy_networks = [ipaddress.ip_network("10.0.0.0/8")]
+
+        async with server.app.test_request_context(
+            "/api/login",
+            method="POST",
+            headers={"X-Forwarded-For": "198.51.100.1, 203.0.113.9, 10.0.0.5"},
+        ):
+            quart_request.remote_addr = "10.0.0.2"
+            self.assertEqual(server._get_client_ip(), "203.0.113.9")
+
+    async def test_memory_log_handler_streams_after_ring_buffer_fills(self):
+        import logging
+        from services.web_dashboard import MemoryLogHandler
+
+        handler = MemoryLogHandler(capacity=3)
+        for i in range(5):
+            record = logging.LogRecord("test", logging.INFO, "", 0, f"msg-{i}", (), None)
+            handler.emit(record)
+
+        initial, seq, is_reset = handler.get_since(0)
+        self.assertTrue(is_reset)
+        self.assertEqual(len(initial), 3)
+        self.assertIn("msg-4", initial[-1])
+
+        record = logging.LogRecord("test", logging.INFO, "", 0, "msg-5", (), None)
+        handler.emit(record)
+        delta, next_seq, is_reset2 = handler.get_since(seq)
+        self.assertFalse(is_reset2)
+        self.assertEqual(next_seq, seq + 1)
+        self.assertEqual(len(delta), 1)
+        self.assertIn("msg-5", delta[0])
+
 
 async def _list_users(user):
     return [

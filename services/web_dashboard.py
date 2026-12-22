@@ -9,6 +9,7 @@ import os
 import re
 import time
 from collections import deque
+from urllib.parse import urlparse
 
 import bcrypt
 import psutil
@@ -26,14 +27,31 @@ class MemoryLogHandler(logging.Handler):
         super().__init__()
         self.capacity = capacity
         self.logs: deque[str] = deque(maxlen=capacity)
+        self._seq: int = 0
         self.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s'))
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             msg = self.format(record)
             self.logs.append(msg)
+            self._seq += 1
         except Exception:
             self.handleError(record)
+
+    def get_since(self, last_seq: int) -> tuple[list[str], int, bool]:
+        """Return ``(logs, current_seq, is_full_reset)`` since ``last_seq``.
+
+        Using a monotonic sequence counter keeps log streaming working after
+        the ring buffer reaches ``capacity``.
+        """
+        current_logs = list(self.logs)
+        current_seq = self._seq
+        if current_seq == last_seq:
+            return [], current_seq, False
+        delta = current_seq - last_seq
+        if last_seq <= 0 or delta < 0 or delta > len(current_logs):
+            return current_logs, current_seq, True
+        return current_logs[-delta:], current_seq, False
 
 
 mem_log_handler = MemoryLogHandler()
@@ -54,10 +72,12 @@ class RateLimiter:
         max_attempts: int = 3,
         window_seconds: int = 300,
         max_window_seconds: int = 3600,
+        max_keys: int = 10000,
     ) -> None:
         self.max_attempts = max_attempts
         self.base_window = window_seconds
         self.max_window = max_window_seconds
+        self.max_keys = max_keys
         self._attempts: dict[str, list[float]] = {}
         self._lockout_until: dict[str, float] = {}
         self._lockout_count: dict[str, int] = {}
@@ -82,14 +102,25 @@ class RateLimiter:
         if key in self._lockout_until and now < self._lockout_until[key]:
             return True
 
-        attempts = self._attempts.get(key, [])
+        attempts = self._attempts.get(key)
+        if not attempts:
+            return False
         attempts = [t for t in attempts if now - t < self.base_window]
-        self._attempts[key] = attempts
+        if attempts:
+            self._attempts[key] = attempts
+        else:
+            self._attempts.pop(key, None)
         return len(attempts) >= self.max_attempts
 
     def record_attempt(self, key: str) -> None:
         now = time.monotonic()
+        self._cleanup(now)
         if key not in self._attempts:
+            while len(self._attempts) >= self.max_keys:
+                oldest_key = next(iter(self._attempts))
+                self._attempts.pop(oldest_key, None)
+                self._lockout_until.pop(oldest_key, None)
+                self._lockout_count.pop(oldest_key, None)
             self._attempts[key] = []
         self._attempts[key].append(now)
 
@@ -169,20 +200,35 @@ class CookieSigner:
 # ─── Validation helpers ──────────────────────────────────────────────────────────
 
 USERNAME_RE = re.compile(r'^[a-zA-Z0-9_-]{3,32}$')
+_SAFE_HOST_RE = re.compile(r'^(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$')
 MIN_PASSWORD_LENGTH = 6
+MAX_PASSWORD_BYTES = 72
+_dummy_bcrypt_hash: str | None = None
+
+
+def _get_dummy_bcrypt_hash() -> str:
+    """Lazy-init a valid cost-12 bcrypt hash for constant-time unknown-user checks."""
+    global _dummy_bcrypt_hash
+    if _dummy_bcrypt_hash is None:
+        _dummy_bcrypt_hash = bcrypt.hashpw(
+            b'musicbot-dummy-password', bcrypt.gensalt(rounds=12)
+        ).decode('utf-8')
+    return _dummy_bcrypt_hash
 
 
 def _validate_username(username: str) -> str | None:
     """Returns an error string if invalid, else None."""
-    if not username or not USERNAME_RE.match(username):
+    if not isinstance(username, str) or not username or not USERNAME_RE.match(username):
         return 'Username must be 3-32 characters (letters, numbers, _ or -).'
     return None
 
 
 def _validate_password(password: str) -> str | None:
     """Returns an error string if invalid, else None."""
-    if not password or len(password) < MIN_PASSWORD_LENGTH:
+    if not isinstance(password, str) or not password or len(password) < MIN_PASSWORD_LENGTH:
         return f'Password must be at least {MIN_PASSWORD_LENGTH} characters.'
+    if len(password.encode('utf-8')) > MAX_PASSWORD_BYTES:
+        return f'Password must be at most {MAX_PASSWORD_BYTES} bytes.'
     return None
 
 
@@ -198,12 +244,23 @@ def _validate_boolean_field(data: dict, field: str, default: bool | None = None)
 
 def _hash_password(password: str) -> str:
     """Hash a password with bcrypt (cost factor 12)."""
-    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt(rounds=12)).decode('utf-8')
+    pw_bytes = password.encode('utf-8')
+    if len(pw_bytes) > MAX_PASSWORD_BYTES:
+        raise ValueError(f'Password must be at most {MAX_PASSWORD_BYTES} bytes.')
+    return bcrypt.hashpw(pw_bytes, bcrypt.gensalt(rounds=12)).decode('utf-8')
 
 
 def _check_password(password: str, password_hash: str) -> bool:
     """Verify a password against its bcrypt hash."""
-    return bcrypt.checkpw(password.encode('utf-8'), password_hash.encode('utf-8'))
+    if not isinstance(password, str) or not isinstance(password_hash, str):
+        return False
+    pw_bytes = password.encode('utf-8')
+    if len(pw_bytes) > MAX_PASSWORD_BYTES:
+        return False
+    try:
+        return bcrypt.checkpw(pw_bytes, password_hash.encode('utf-8'))
+    except ValueError:
+        return False
 
 
 def _make_fernet(secret_key: str) -> Fernet:
@@ -284,14 +341,18 @@ class DashboardServer:
 
     async def _init_admin(self) -> None:
         """Hash admin password and upsert into DB at startup."""
+        if len(self.admin_password.encode('utf-8')) > MAX_PASSWORD_BYTES:
+            raise ValueError(f'DASHBOARD_ADMIN_PASSWORD must be at most {MAX_PASSWORD_BYTES} bytes.')
         existing = await self.bot.db.get_dashboard_user(self.admin_user)
         password_changed = True
         if existing:
             try:
-                password_changed = not _check_password(self.admin_password, existing['password_hash'])
+                password_changed = not await asyncio.to_thread(
+                    _check_password, self.admin_password, existing['password_hash']
+                )
             except (ValueError, TypeError):
                 password_changed = True
-        hashed = _hash_password(self.admin_password)
+        hashed = await asyncio.to_thread(_hash_password, self.admin_password)
         encrypted = _encrypt_password(self.fernet, self.admin_password)
         await self.bot.db.upsert_admin_user(
             self.admin_user, hashed, encrypted, password_changed=password_changed
@@ -364,29 +425,54 @@ class DashboardServer:
             ))
         return sampled
 
+    def _is_trusted_proxy_ip(self, raw_ip: str) -> bool:
+        try:
+            parsed_ip = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            return False
+        return any(parsed_ip in network for network in self.trusted_proxy_networks)
+
     def _remote_addr_is_trusted_proxy(self) -> bool:
         if not self.trusted_proxy_networks:
             return False
         remote = request.remote_addr
         if not remote:
             return False
-        try:
-            remote_ip = ipaddress.ip_address(remote)
-        except ValueError:
-            return False
-        return any(remote_ip in network for network in self.trusted_proxy_networks)
+        return self._is_trusted_proxy_ip(remote)
 
     def _get_client_ip(self) -> str:
-        """Return the real client IP, respecting X-Forwarded-For behind a proxy."""
+        """Return the real client IP, using the rightmost untrusted proxy hop."""
         if self._remote_addr_is_trusted_proxy():
             forwarded = request.headers.get('X-Forwarded-For', '')
             if forwarded:
-                # X-Forwarded-For: client, proxy1, proxy2 — take the first
-                return forwarded.split(',')[0].strip()
-            cf_ip = request.headers.get('CF-Connecting-IP', '')
+                for raw_entry in reversed(forwarded.split(',')):
+                    candidate = raw_entry.strip()
+                    if not candidate:
+                        continue
+                    try:
+                        parsed = ipaddress.ip_address(candidate)
+                    except ValueError:
+                        break
+                    if any(parsed in network for network in self.trusted_proxy_networks):
+                        continue
+                    return str(parsed)
+            cf_ip = request.headers.get('CF-Connecting-IP', '').strip()
             if cf_ip:
-                return cf_ip
+                try:
+                    return str(ipaddress.ip_address(cf_ip))
+                except ValueError:
+                    pass
         return request.remote_addr or 'unknown'
+
+    @staticmethod
+    async def _get_json_object() -> tuple[dict | None, str | None]:
+        try:
+            data = await request.get_json()
+        except Exception:
+            return None, 'Invalid request body'
+        if not isinstance(data, dict):
+            return None, 'Invalid request body'
+        return data, None
 
     def setup_routes(self) -> None:
         @self.app.after_request
@@ -395,13 +481,14 @@ class DashboardServer:
             response.headers['X-Content-Type-Options'] = 'nosniff'
             response.headers['X-Frame-Options'] = 'DENY'
             response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-            host = request.host
+            host = (request.host or '').strip()
+            ws_sources = f"wss://{host} ws://{host} " if _SAFE_HOST_RE.fullmatch(host) else ""
             response.headers['Content-Security-Policy'] = (
                 "default-src 'self'; "
                 "script-src 'self' ajax.cloudflare.com static.cloudflareinsights.com; "
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                 "img-src 'self' data:; "
-                f"connect-src 'self' wss://{host} ws://{host} https://cloudflareinsights.com; "
+                f"connect-src 'self' {ws_sources}https://cloudflareinsights.com; "
                 "font-src 'self' https://fonts.gstatic.com; "
                 "object-src 'none'; "
                 "form-action 'self'; "
@@ -483,21 +570,32 @@ class DashboardServer:
             if self.login_limiter.is_rate_limited(client_ip):
                 return jsonify({'error': 'Too many attempts. Try again later.'}), 429
 
-            try:
-                data = await request.get_json()
-            except Exception:
-                return jsonify({'error': 'Invalid request body'}), 400
+            data, err = await self._get_json_object()
+            if err:
+                return jsonify({'error': err}), 400
 
-            username = (data or {}).get('username', '').strip()
-            password = (data or {}).get('password', '')
+            raw_username = data.get('username', '')
+            raw_password = data.get('password', '')
+            if not isinstance(raw_username, str) or not isinstance(raw_password, str):
+                self.login_limiter.record_attempt(client_ip)
+                return jsonify({'error': 'Username and password must be strings.'}), 400
+
+            username = raw_username.strip()
+            password = raw_password
 
             if not username or not password:
                 self.login_limiter.record_attempt(client_ip)
                 return jsonify({'error': 'Username and password are required.'}), 401
 
-            # Look up user in DB
+            # Look up user in DB; run bcrypt even on unknown users to reduce timing leaks
             db_user = await self.bot.db.get_dashboard_user(username)
-            if not db_user or not _check_password(password, db_user['password_hash']):
+            if not db_user:
+                await asyncio.to_thread(_check_password, password, _get_dummy_bcrypt_hash())
+                self.login_limiter.record_attempt(client_ip)
+                return jsonify({'error': 'Invalid username or password.'}), 401
+
+            valid_password = await asyncio.to_thread(_check_password, password, db_user['password_hash'])
+            if not valid_password:
                 self.login_limiter.record_attempt(client_ip)
                 return jsonify({'error': 'Invalid username or password.'}), 401
 
@@ -583,14 +681,18 @@ class DashboardServer:
             if not request.dash_user.get('is_admin'):
                 return jsonify({'error': 'Forbidden'}), 403
 
-            try:
-                data = await request.get_json()
-            except Exception:
-                return jsonify({'error': 'Invalid request body'}), 400
+            data, err = await self._get_json_object()
+            if err:
+                return jsonify({'error': err}), 400
 
-            username = (data or {}).get('username', '').strip()
-            password = (data or {}).get('password', '')
-            data = data or {}
+            raw_username = data.get('username', '')
+            password = data.get('password', '')
+            if not isinstance(raw_username, str):
+                return jsonify({'error': 'Username must be a string.'}), 400
+            if not isinstance(password, str):
+                return jsonify({'error': 'Password must be a string.'}), 400
+            username = raw_username.strip()
+
             can_restart, err = _validate_boolean_field(data, 'can_restart', False)
             if err:
                 return jsonify({'error': err}), 400
@@ -611,7 +713,7 @@ class DashboardServer:
             if existing:
                 return jsonify({'error': 'Username already exists.'}), 409
 
-            hashed = _hash_password(password)
+            hashed = await asyncio.to_thread(_hash_password, password)
             encrypted = _encrypt_password(self.fernet, password)
             user = await self.bot.db.create_dashboard_user(username, hashed, encrypted, can_restart, can_view_logs)
             # Replace ciphertext with readable password for the response
@@ -624,12 +726,10 @@ class DashboardServer:
             if not request.dash_user.get('is_admin'):
                 return jsonify({'error': 'Forbidden'}), 403
 
-            try:
-                data = await request.get_json()
-            except Exception:
-                return jsonify({'error': 'Invalid request body'}), 400
+            data, err = await self._get_json_object()
+            if err:
+                return jsonify({'error': err}), 400
 
-            data = data or {}
             kwargs: dict = {}
             if 'username' in data:
                 if not isinstance(data['username'], str):
@@ -656,11 +756,13 @@ class DashboardServer:
             if can_view_logs is not None:
                 kwargs['can_view_logs'] = can_view_logs
 
-            if 'password' in data and data['password']:
+            if 'password' in data and data['password'] is not None and data['password'] != '':
+                if not isinstance(data['password'], str):
+                    return jsonify({'error': 'Password must be a string.'}), 400
                 err = _validate_password(data['password'])
                 if err:
                     return jsonify({'error': err}), 400
-                kwargs['password_hash'] = _hash_password(data['password'])
+                kwargs['password_hash'] = await asyncio.to_thread(_hash_password, data['password'])
                 kwargs['password_encrypted'] = _encrypt_password(self.fernet, data['password'])
 
             if not kwargs:
@@ -685,6 +787,17 @@ class DashboardServer:
 
         @self.app.websocket('/ws')
         async def ws_endpoint():
+            origin = websocket.headers.get('Origin')
+            if origin:
+                try:
+                    origin_host = (urlparse(origin).netloc or '').lower()
+                except ValueError:
+                    origin_host = ''
+                expected_host = (websocket.host or '').lower()
+                if not origin_host or not expected_host or origin_host != expected_host:
+                    await websocket.close(1008, 'Forbidden origin')
+                    return
+
             token = websocket.cookies.get('DASH_SESSION')
             user = self.signer.decode_token(token)
             if not user:
@@ -708,7 +821,7 @@ class DashboardServer:
 
             dash_logger = logging.getLogger('MusicBot.Dashboard')
             can_view_logs = user.get('can_view_logs', False)
-            last_log_index = 0
+            last_log_seq = 0
             first_tick = True
             tick_count = 0
 
@@ -759,14 +872,13 @@ class DashboardServer:
 
                     # Only send logs if user has permission
                     if can_view_logs:
-                        current_logs = list(mem_log_handler.logs)
-                        current_len = len(current_logs)
-                        if current_len != last_log_index:
-                            if last_log_index < current_len:
-                                payload['new_logs'] = current_logs[last_log_index:]
-                            else:
-                                payload['full_logs'] = current_logs
-                            last_log_index = current_len
+                        log_batch, current_seq, is_reset = mem_log_handler.get_since(last_log_seq)
+                        if current_seq != last_log_seq:
+                            if is_reset:
+                                payload['full_logs'] = log_batch
+                            elif log_batch:
+                                payload['new_logs'] = log_batch
+                            last_log_seq = current_seq
 
                     await websocket.send_json(payload)
                     await asyncio.sleep(1)

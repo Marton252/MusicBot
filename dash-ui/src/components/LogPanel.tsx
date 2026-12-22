@@ -20,16 +20,14 @@ function LogLine({ text }: { text: string }) {
   );
 }
 
-export function LogPanel({ logs, t }: { logs: string[]; t: Copy }) {
+export function LogPanel({ logs, onClear, t }: { logs: string[]; onClear: () => void; t: Copy }) {
   const reduceMotion = useReducedMotion();
   const [level, setLevel] = useState<Level>('ALL');
-  const [localClearIndex, setLocalClearIndex] = useState(0);
   const [follow, setFollow] = useState(true);
   const logViewportRef = useRef<HTMLDivElement>(null);
   const visibleLogs = useMemo(() => {
-    const scoped = logs.slice(localClearIndex);
-    return level === 'ALL' ? scoped : scoped.filter((line) => line.includes(`[${level}]`));
-  }, [level, localClearIndex, logs]);
+    return level === 'ALL' ? logs : logs.filter((line) => line.includes(`[${level}]`));
+  }, [level, logs]);
 
   useEffect(() => {
     if (!follow || !logViewportRef.current) return;
@@ -71,7 +69,7 @@ export function LogPanel({ logs, t }: { logs: string[]; t: Copy }) {
           </button>
           <button
             type="button"
-            onClick={() => setLocalClearIndex(logs.length)}
+            onClick={onClear}
             className="inline-flex items-center gap-1 rounded-md border border-panel px-3 py-1.5 text-xs font-semibold text-muted hover:bg-panel hover:text-white focus:outline-none focus:ring-2 focus:ring-accent/60"
           >
             <Trash2 className="h-3.5 w-3.5" />

@@ -177,7 +177,7 @@ def player_cls() -> type:
 
 
 def _is_url(query: str) -> bool:
-    return query.startswith(("http://", "https://"))
+    return query.strip().lower().startswith(("http://", "https://"))
 
 
 def _track_source_name(track: Any) -> str:
@@ -186,9 +186,12 @@ def _track_source_name(track: Any) -> str:
 
 
 def _is_spotify_url(query: str) -> bool:
-    parsed = urlparse(query)
-    host = (parsed.hostname or "").lower()
-    return host == "open.spotify.com" and bool(parsed.path and parsed.path != "/")
+    try:
+        parsed = urlparse(query.strip())
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return parsed.scheme in {"http", "https"} and host == "open.spotify.com" and bool(parsed.path and parsed.path != "/")
 
 
 def playable_to_track(track: Any, *, requester_id: int | None = None) -> dict:
@@ -222,6 +225,7 @@ async def _first_playable(result: Any) -> Any | None:
 
 async def resolve_track(query: str, *, requester_id: int | None = None) -> dict | None:
     """Resolve a user query through Lavalink/Wavelink into the existing track dict shape."""
+    query = query.strip()
     if not is_lavalink_active():
         if strict_lavalink_unavailable():
             logger.error("MUSIC_BACKEND=lavalink but no Lavalink node is connected.")
@@ -235,7 +239,7 @@ async def resolve_track(query: str, *, requester_id: int | None = None) -> dict 
     if _is_spotify_url(query):
         fallback = await YTDLSource.extract_info(query)
         if fallback:
-            query = fallback.get("webpage_url") or fallback.get("title") or query
+            query = (fallback.get("webpage_url") or fallback.get("title") or query).strip()
 
     try:
         if _is_url(query):

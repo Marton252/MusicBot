@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from services.music.playback import AudioFilter
 from services.music.ui import PlayerUI
@@ -36,6 +36,9 @@ class SessionPlaybackFacade:
 @dataclass(slots=True)
 class GuildMusicSession:
     player: object
+    queue: SessionQueueFacade = field(init=False)
+    playback: SessionPlaybackFacade = field(init=False)
+    ui: PlayerUI = field(init=False)
 
     def __post_init__(self) -> None:
         self.queue = SessionQueueFacade(self.player)
