@@ -4,7 +4,7 @@
 # ═══════════════════════════════════════════════════════════════════
 
 # ─── Stage 1: Build the React dashboard ─────────────────────────
-FROM node:26-slim@sha256:193fe51b64e77981119c98c2002c9e32a70e2f006fb4d25068ce0558998917f0 AS dash-builder
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS dash-builder
 
 WORKDIR /build
 COPY dash-ui/package.json dash-ui/package-lock.json* ./
