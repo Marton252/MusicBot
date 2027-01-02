@@ -1,0 +1,40 @@
+# Automatic GitHub Release Notes categorization for MusicBot.
+
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - invalid
+      - wontfix
+    authors:
+      - dependabot
+  categories:
+    - title: "New Features & Enhancements"
+      labels:
+        - enhancement
+    - title: "Audio Playback & Lavalink"
+      labels:
+        - audio
+        - bot-core
+    - title: "Web Dashboard"
+      labels:
+        - dashboard
+        - accessibility
+    - title: "Security Hardening"
+      labels:
+        - security
+    - title: "Bug Fixes"
+      labels:
+        - bug
+    - title: "Documentation"
+      labels:
+        - documentation
+    - title: "Dependencies, Docker & CI"
+      labels:
+        - dependencies
+        - docker
+        - ci
+        - github_actions
+    - title: "Other Changes"
+      labels:
+        - "*"

@@ -1,34 +1,26 @@
-# ═══════════════════════════════════════════════════════════════════
-# Greetings — Welcome first-time contributors
-# ═══════════════════════════════════════════════════════════════════
-
 name: Greetings
 
 on:
-  pull_request_target:
   issues:
     types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
 
 jobs:
   greeting:
+    name: Welcome first-time contributor
     runs-on: ubuntu-latest
-    permissions:
-      issues: write
-      pull-requests: write
-
     steps:
       - uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3
         with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          issue_message: |
-            👋 Thanks for opening your first issue on MusicBot!
-            We'll take a look as soon as possible. In the meantime, please make sure you've included:
-            - Your Python version (`python --version`)
-            - Bot log output (if reporting a bug)
-            - Steps to reproduce the issue
-          pr_message: |
-            🎉 Thanks for your first pull request to MusicBot!
-            A maintainer will review it shortly. Please make sure:
-            - All CI checks pass
-            - Your changes follow the existing code style
-            - You've tested your changes locally
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          issue-message: |
+            Thanks for opening your first issue on **MusicBot**!
+            We'll review it as soon as possible. If you're reporting a bug, including your MusicBot version, deployment mode (Docker / local), audio backend (Lavalink / FFmpeg), and relevant log lines (with tokens redacted) helps us diagnose it quickly.
+          pr-message: |
+            Thanks for opening your first pull request on **MusicBot**!
+            Please make sure the Python unit tests (`python -m unittest discover -s tests -v`) and dashboard checks (`cd dash-ui && npm run lint && npm run build`) pass cleanly, and attach before/after screenshots for UI changes.

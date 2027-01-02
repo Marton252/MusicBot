@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/Marton252/MusicBot/security/advisories/new
+    about: Please report security issues privately through GitHub Security Advisories.
+  - name: Questions & General Discussion
+    url: https://github.com/Marton252/MusicBot/discussions
+    about: Ask questions, share setup tips, or discuss ideas in GitHub Discussions.

@@ -1,0 +1,73 @@
+name: Bug Report
+description: Report a bug, playback failure, or dashboard issue in MusicBot
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report an issue! Please fill out the details below so we can reproduce and fix it quickly.
+  - type: input
+    id: version
+    attributes:
+      label: MusicBot Version / Image Tag
+      description: Release tag, GHCR Docker tag, or commit hash.
+      placeholder: e.g. v2.2.4 (ghcr.io/marton252/musicbot:latest)
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment Mode
+      options:
+        - Docker Compose (Bot + Lavalink)
+        - Docker Compose (Reverse Proxy variant)
+        - Local Python virtual environment
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Audio Backend
+      options:
+        - Lavalink (default)
+        - FFmpeg fallback (MUSIC_BACKEND=ffmpeg)
+        - Auto (MUSIC_BACKEND=auto)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      options:
+        - Music Playback / Queue / Saved Queues
+        - Slash Commands / Now Playing Panel
+        - Audio Filters / Lyrics
+        - Lavalink / Extractor (YouTube, SoundCloud, Spotify)
+        - Web Dashboard / Authentication
+        - Docker / Networking / Configuration
+        - Localization (English / Hungarian)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `/play ...`
+        2. Click ...
+        3. Observe ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots (optional)
+      description: |
+        Relevant bot/Lavalink log lines (please redact `DISCORD_TOKEN`, passwords, and secrets before pasting) or drag-and-drop screenshots here.

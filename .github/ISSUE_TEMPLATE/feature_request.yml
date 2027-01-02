@@ -1,0 +1,24 @@
+name: Feature Request
+description: Suggest a new command, audio feature, or dashboard enhancement for MusicBot
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or problem would this feature solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like this to look or behave in MusicBot.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Add mockups, Discord UI ideas, or links if applicable.

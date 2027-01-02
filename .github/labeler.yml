@@ -1,7 +1,5 @@
-# ═══════════════════════════════════════════════════════════════════
-# Pull Request Labeler — Configuration
-# Auto-labels PRs based on changed file paths
-# ═══════════════════════════════════════════════════════════════════
+# Pull Request Auto-Labeler configuration for MusicBot.
+# Applies area and language labels based on changed file paths.
 
 python:
   - changed-files:
@@ -12,6 +10,27 @@ python:
 javascript:
   - changed-files:
       - any-glob-to-any-file:
+          - "dash-ui/**"
+
+bot-core:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "bot.py"
+          - "config.py"
+          - "cogs/**"
+
+audio:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "services/player.py"
+          - "services/music/**"
+          - "services/extractor.py"
+          - "lavalink/**"
+
+dashboard:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "services/web_dashboard.py"
           - "dash-ui/**"
 
 docker:
@@ -31,19 +50,6 @@ documentation:
           - "*.md"
           - "docs/**"
           - "LICENSE"
-
-bot-core:
-  - changed-files:
-      - any-glob-to-any-file:
-          - "bot.py"
-          - "config.py"
-          - "cogs/**"
-
-dashboard:
-  - changed-files:
-      - any-glob-to-any-file:
-          - "services/web_dashboard.py"
-          - "dash-ui/**"
 
 dependencies:
   - changed-files:
