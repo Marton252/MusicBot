@@ -29,8 +29,8 @@
 <br />
 
 <div align="center">
-  <img alt="MusicBot Discord Music Bot and React Web Dashboard" src="docs/images/social-preview.png" width="100%" />
-  <sub><em>Multi-server Discord music playback powered by Lavalink v4 / FFmpeg with a real-time React + Tailwind CSS management dashboard.</em></sub>
+  <img alt="MusicBot Live React Web Dashboard" src="docs/images/dashboard.png" width="100%" />
+  <sub><em>Real-time React + Tailwind CSS Web Dashboard showing server metrics, Lavalink v4 node status, CPU/RAM/Ping performance charts, and live log streaming.</em></sub>
 </div>
 
 <br />
